@@ -298,7 +298,7 @@ class TuyaCloudClient:
             ) as response:
                 response.raise_for_status()
                 payload = await response.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+        except (TimeoutError, aiohttp.ClientError, ValueError) as err:
             raise TuyaCloudConnectionError(str(err)) from err
 
         if not isinstance(payload, dict):

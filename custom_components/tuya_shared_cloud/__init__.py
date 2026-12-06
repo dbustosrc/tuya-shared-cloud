@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import DeviceEntry
 
 from .api import (
     TuyaCloudAuthenticationError,
@@ -25,6 +26,7 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_UID,
     DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
     REGION_ENDPOINTS,
 )
 from .coordinator import TuyaSharedCoordinator
@@ -122,3 +124,28 @@ async def async_unload_entry(hass: HomeAssistant, entry: TuyaSharedConfigEntry) 
     """Unload a Tuya Shared Cloud config entry."""
     await entry.runtime_data.push_client.async_stop()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: TuyaSharedConfigEntry, device_entry: DeviceEntry
+) -> bool:
+    """Allow manual removal only after Tuya confirms the device is no longer shared."""
+    identifiers = {
+        identifier
+        for domain, identifier in device_entry.identifiers
+        if domain == DOMAIN
+    }
+    if (
+        entry.state is not ConfigEntryState.LOADED
+        or not identifiers
+        or f"{entry.entry_id}_service" in identifiers
+    ):
+        return False
+
+    coordinator = entry.runtime_data.coordinator
+    try:
+        devices = await coordinator.client.async_get_shared_devices(coordinator.uid)
+    except TuyaCloudError as err:
+        _LOGGER.warning("Cannot verify device removal (%s)", cloud_error_reason(err))
+        return False
+    return identifiers.isdisjoint(device.device_id for device in devices)

@@ -311,6 +311,19 @@ trigger button for that hardware.
 | **Cloud push is unavailable** | Confirm **Device Status Notification** is active, the project appears under **Authorized Projects**, the linked account and UID are correct, and the region matches. If just enabled, wait for Tuya to activate it. |
 | **No individually shared devices** | Confirm you copied the linked recipient account's UID and that `GET /v1.0/users/{uid}/devices?from=sharing` returns at least one device. Owned devices do not count. |
 
+## Removing retired devices
+
+After a device is no longer individually shared with the configured account,
+you can delete its old Home Assistant device from **Settings → Devices &
+services → Tuya Shared Cloud** using the device's delete action. The integration
+checks the current Tuya shared inventory before allowing removal. It refuses
+to remove a device that remains shared, even if it is offline, and protects its
+diagnostic service device. If cloud verification fails or the integration is
+not loaded, removal is refused; restore connectivity and try again.
+
+This removes the Home Assistant registry record, not the device from Smart Life,
+and sends no actuator commands. No automatic device or entity cleanup is performed.
+
 ## Safety
 
 Commands are sent directly through Tuya Cloud. Test physical actuators only

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import time
 import types
 import unittest
 from dataclasses import dataclass
 from enum import IntFlag
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import test_push_standalone as transport
 
@@ -85,12 +86,20 @@ def _module(name, **attributes):
     return module
 
 
+_LOADED = object()
 _modules = {
     "homeassistant": _module("homeassistant"),
-    "homeassistant.config_entries": _module("config_entries", ConfigEntry=_Coordinator),
+    "homeassistant.config_entries": _module(
+        "config_entries",
+        ConfigEntry=_Coordinator,
+        ConfigEntryState=types.SimpleNamespace(LOADED=_LOADED),
+    ),
     "homeassistant.core": _module("core", HomeAssistant=object),
     "homeassistant.exceptions": _module(
-        "exceptions", ConfigEntryAuthFailed=_HAError, HomeAssistantError=_HAError
+        "exceptions",
+        ConfigEntryAuthFailed=_HAError,
+        ConfigEntryNotReady=_HAError,
+        HomeAssistantError=_HAError,
     ),
     "homeassistant.helpers": _module("helpers"),
     "homeassistant.helpers.update_coordinator": _module(
@@ -102,7 +111,11 @@ _modules = {
     "homeassistant.helpers.device_registry": _module(
         "device_registry",
         DeviceEntryType=types.SimpleNamespace(SERVICE="service"),
+        DeviceEntry=object,
         DeviceInfo=dict,
+    ),
+    "homeassistant.helpers.aiohttp_client": _module(
+        "aiohttp_client", async_get_clientsession=lambda hass: None
     ),
     "homeassistant.helpers.entity": _module(
         "entity", EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic")
@@ -110,6 +123,15 @@ _modules = {
     "homeassistant.const": _module(
         "const",
         PERCENTAGE="%",
+        Platform=types.SimpleNamespace(
+            BINARY_SENSOR="binary_sensor",
+            BUTTON="button",
+            COVER="cover",
+            NUMBER="number",
+            SELECT="select",
+            SENSOR="sensor",
+            SWITCH="switch",
+        ),
         EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic"),
         UnitOfTime=types.SimpleNamespace(SECONDS="s"),
     ),
@@ -146,6 +168,12 @@ with patch.dict("sys.modules", _modules):
     binary_module = transport._load("binary_sensor")
     transport.package.TuyaSharedConfigEntry = object
     diagnostics_module = transport._load("diagnostics")
+    spec = importlib.util.spec_from_file_location(
+        transport.PACKAGE, transport.COMPONENT / "__init__.py"
+    )
+    integration_module = importlib.util.module_from_spec(spec)
+    with patch.dict("sys.modules", {transport.PACKAGE: integration_module}):
+        spec.loader.exec_module(integration_module)
 
 
 class _API:
@@ -171,6 +199,91 @@ class _API:
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_device_removal_checks_fresh_inventory_and_never_sends_commands(self):
+        async def run():
+            coordinator, api, device = self.make_coordinator()
+            entry = types.SimpleNamespace(
+                entry_id="entry",
+                state=_LOADED,
+                runtime_data=types.SimpleNamespace(coordinator=coordinator),
+            )
+            device_entry = types.SimpleNamespace(
+                identifiers={("tuya_shared_cloud", "device")}
+            )
+            coordinator.devices = {}
+            device.online = False
+            with patch.object(
+                api, "async_get_shared_devices", AsyncMock(return_value=[device])
+            ) as query:
+                self.assertFalse(
+                    await integration_module.async_remove_config_entry_device(
+                        None, entry, device_entry
+                    )
+                )
+                query.assert_awaited_once_with("uid")
+            coordinator.devices = {"device": device}
+            with patch.object(
+                api, "async_get_shared_devices", AsyncMock(return_value=[])
+            ) as query:
+                self.assertTrue(
+                    await integration_module.async_remove_config_entry_device(
+                        None, entry, device_entry
+                    )
+                )
+                query.assert_awaited_once_with("uid")
+            with patch.object(
+                api,
+                "async_get_shared_devices",
+                AsyncMock(
+                    side_effect=transport.api.TuyaCloudConnectionError("private URL")
+                ),
+            ):
+                with self.assertLogs(
+                    integration_module._LOGGER, level="WARNING"
+                ) as captured:
+                    self.assertFalse(
+                        await integration_module.async_remove_config_entry_device(
+                            None, entry, device_entry
+                        )
+                    )
+                self.assertNotIn("private URL", repr(captured.output))
+            self.assertFalse(api.commands)
+
+        asyncio.run(run())
+
+    def test_device_removal_protects_service_and_unloaded_or_foreign_entries(self):
+        async def run():
+            coordinator, api, _ = self.make_coordinator()
+            entry = types.SimpleNamespace(
+                entry_id="entry",
+                state=_LOADED,
+                runtime_data=types.SimpleNamespace(coordinator=coordinator),
+            )
+            with patch.object(api, "async_get_shared_devices", AsyncMock()) as query:
+                for identifiers in (
+                    {("tuya_shared_cloud", "entry_service")},
+                    {("other_integration", "device")},
+                    set(),
+                ):
+                    device_entry = types.SimpleNamespace(identifiers=identifiers)
+                    self.assertFalse(
+                        await integration_module.async_remove_config_entry_device(
+                            None, entry, device_entry
+                        )
+                    )
+                entry.state = None
+                device_entry = types.SimpleNamespace(
+                    identifiers={("tuya_shared_cloud", "device")}
+                )
+                self.assertFalse(
+                    await integration_module.async_remove_config_entry_device(
+                        None, entry, device_entry
+                    )
+                )
+                query.assert_not_awaited()
+
+        asyncio.run(run())
+
     def make_coordinator(self):
         device = transport.models.TuyaSharedDevice("device", "Garage")
         api = _API(device)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.2 — 2026-12-05
+
+- Allow removing retired devices from Home Assistant through its native device
+  removal action after verifying they are absent from the current shared inventory.
+- Protect devices that are still shared, including offline devices, and the
+  integration's diagnostic service device. Refuse removal when cloud access
+  cannot be verified or the integration is not loaded.
+
 ## 1.4.1 — 2026-09-30
 
 - Fix translated trigger and opening-request button names being overridden by
